@@ -6,10 +6,49 @@ import yfinance as yf
 
 st.set_page_config(page_title="QVBCS 6-Dial Tuner", page_icon="🎛️", layout="wide")
 
+
+def check_password() -> bool:
+    expected_pw = st.secrets.get("APP_PASSWORD", "")
+    if not expected_pw:
+        st.error("APP_PASSWORD is not set in Streamlit Secrets.")
+        st.stop()
+
+    if st.session_state.get("qvbcs_unlocked", False):
+        return True
+
+    st.subheader("🔒 QVBCS 6-Dial Tuner Locked")
+    with st.form("qvbcs_login_form"):
+        entered_pw = st.text_input("Enter Access Password", type="password")
+        submitted = st.form_submit_button("Unlock App")
+
+    if submitted:
+        if entered_pw == expected_pw:
+            st.session_state["qvbcs_unlocked"] = True
+            st.rerun()
+        else:
+            st.error("Incorrect password.")
+
+    return False
+
+
+if not check_password():
+    st.stop()
+
+
 DEFAULT_TICKERS = [
-    "CRWD", "CRWV", "SNDK", "PLTR", "AMD",
-    "MSTR", "NVDA", "ORCL", "PANW", "ANET",
-    "SOXS", "MU", "OKLO"
+    "CRWD", "CRWV", "SNDK", "PLTR", "AMD", "MSTR", "NVDA", "ORCL", "PANW", "ANET",
+    "SOXS", "MU", "OKLO", "IWM", "SPY", "QQQ", "TLT", "XLF", "XOP", "USO",
+    "IBOT", "NLR", "META", "ASML", "MSFT", "TSM", "LRCX", "ADBE", "GOOG", "AMZN",
+    "TSLA", "ZBRA", "DELL", "OXY", "COP", "CVX", "VLO", "AA", "NEM", "B",
+    "EADSF", "FIX", "AVAV", "KTOS", "SYM", "LUV", "AAL", "DAL", "NCLH", "RCL",
+    "RIVN", "DIDIY", "GRAB", "UBER", "XPEV", "JNJ", "WMT", "MCD", "EAT", "YUM",
+    "GIS", "TSN", "SBUX", "DG", "QSR", "DIS", "AMAT", "WDC", "ETN", "GEV",
+    "VST", "TLN", "CEG", "CAT", "PFE", "HOOD", "AAPL", "ARM", "COIN", "SPCX",
+    "GDXD", "GDXW", "GDXY", "GDX", "GDXJ", "RKLB", "NBIS", "INTC", "SNOW", "SPX",
+    "GLD", "DXYZ", "CSCO", "IEF", "MPC", "XME", "OIH", "XLE", "KRE", "ZS",
+    "LULU", "MRVL", "QCOM", "SMCI", "LLY", "NKE", "XRT", "IBB", "XBI", "COST",
+    "LITE", "STX", "SNPS", "NXPI", "ALAB", "MPWR", "VRTX", "ROP", "MELI", "MCHP",
+    "FANG", "APP", "AVGO", "MRNA", "SOXL", "EWZ", "ANT", "SMH", "BABA",
 ]
 
 
@@ -191,7 +230,7 @@ with st.sidebar:
 
     st.divider()
     bars_back = st.selectbox("Backtest Window (Trading Days)", [14, 30, 60, 126, 252], index=1)
-    tickers_txt = st.text_area("Tickers", ", ".join(DEFAULT_TICKERS), height=75)
+    tickers_txt = st.text_area("Tickers", ", ".join(DEFAULT_TICKERS), height=90)
     tickers = tuple(t.strip().upper() for t in tickers_txt.split(",") if t.strip())
 
 data = load_ticker_data(tickers, period="2y")
@@ -245,4 +284,4 @@ else:
         display_df.to_csv(index=False).encode("utf-8"),
         file_name="qvbcs_6dial_data.csv",
         mime="text/csv",
-    
+    )
