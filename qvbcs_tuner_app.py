@@ -35,16 +35,17 @@ if not check_password():
     st.stop()
 
 
+# Low-priced / distorted tickers removed; keep liquid mid/large-cap & high-beta names
 DEFAULT_TICKERS = [
     "CRWD", "CRWV", "SNDK", "PLTR", "AMD", "MSTR", "NVDA", "ORCL", "PANW", "ANET",
-    "SOXS", "MU", "OKLO", "IWM", "SPY", "QQQ", "TLT", "XLF", "XOP", "USO",
+    "MU", "OKLO", "IWM", "SPY", "QQQ", "TLT", "XLF", "XOP", "USO",
     "IBOT", "NLR", "META", "ASML", "MSFT", "TSM", "LRCX", "ADBE", "GOOG", "AMZN",
-    "TSLA", "ZBRA", "DELL", "OXY", "COP", "CVX", "VLO", "AA", "NEM", "B",
-    "EADSF", "FIX", "AVAV", "KTOS", "SYM", "LUV", "AAL", "DAL", "NCLH", "RCL",
-    "RIVN", "DIDIY", "GRAB", "UBER", "XPEV", "JNJ", "WMT", "MCD", "EAT", "YUM",
+    "TSLA", "ZBRA", "DELL", "OXY", "COP", "CVX", "VLO", "NEM",
+    "EADSF", "FIX", "AVAV", "KTOS", "SYM", "RCL",
+    "UBER", "JNJ", "WMT", "MCD", "EAT", "YUM",
     "GIS", "TSN", "SBUX", "DG", "QSR", "DIS", "AMAT", "WDC", "ETN", "GEV",
     "VST", "TLN", "CEG", "CAT", "PFE", "HOOD", "AAPL", "ARM", "COIN", "SPCX",
-    "GDXD", "GDXW", "GDXY", "GDX", "GDXJ", "RKLB", "NBIS", "INTC", "SNOW", "SPX",
+    "RKLB", "NBIS", "INTC", "SNOW", "SPX",
     "GLD", "DXYZ", "CSCO", "IEF", "MPC", "XME", "OIH", "XLE", "KRE", "ZS",
     "LULU", "MRVL", "QCOM", "SMCI", "LLY", "NKE", "XRT", "IBB", "XBI", "COST",
     "LITE", "STX", "SNPS", "NXPI", "ALAB", "MPWR", "VRTX", "ROP", "MELI", "MCHP",
@@ -95,6 +96,8 @@ def load_ticker_data(tickers: tuple[str, ...], period: str = "2y") -> dict[str, 
             df["EMA20"] = df["Close"].ewm(span=20, adjust=False).mean()
             df["RSI14"] = compute_rsi(df["Close"], 14)
             df["RET_PCT"] = df["Close"].pct_change() * 100.0
+            # 20-day annualized realized volatility (%) as a chart-based IV proxy
+            df["HV20_PCT"] = df["Close"].pct_change().rolling(20).std() * np.sqrt(252) * 100.0
             data[sym] = df
         except Exception:
             continue
@@ -108,6 +111,7 @@ def build_live_snapshot(
     pop_min_pct: float,
     pop_max_pct: float,
     min_spot: float,
+    min_hv_pct: float,
     require_below_ema20: bool,
     otm_pct: float,
     spread_width: float = 5.0,
@@ -120,7 +124,8 @@ def build_live_snapshot(
         prior_win = df.iloc[-(pop_window + 1) : -1]
 
         spot = float(last["Close"])
-        if spot < min_spot:
+        hv20 = float(last["HV20_PCT"]) if pd.notna(last["HV20_PCT"]) else 0.0
+        if spot < min_spot or hv20 < min_hv_pct:
             continue
 
         ema20 = float(last["EMA20"])
@@ -149,6 +154,7 @@ def build_live_snapshot(
             "Ticker": sym,
             "Status": status,
             "Spot": round(spot, 2),
+            "HV20 %": round(hv20, 1),
             "Rec Spread": f"{short_k:.1f} / {long_k:.1f} C",
             "Short Strike": short_k,
             "Long Strike": long_k,
@@ -178,6 +184,7 @@ def run_six_dial_scan(
     pop_min_pct: float,
     pop_max_pct: float,
     min_spot: float,
+    min_hv_pct: float,
     require_below_ema20: bool,
     otm_pct: float,
     exit_day: int,
@@ -195,7 +202,8 @@ def run_six_dial_scan(
                 continue
 
             spot = float(row["Close"])
-            if spot < min_spot:
+            hv20 = float(row["HV20_PCT"]) if pd.notna(row["HV20_PCT"]) else 0.0
+            if spot < min_spot or hv20 < min_hv_pct:
                 continue
 
             had_flush = (win["RSI14"] <= flush_rsi_max).any()
@@ -221,6 +229,7 @@ def run_six_dial_scan(
                 "Ticker": sym,
                 "Date": df.index[i].strftime("%Y-%m-%d"),
                 "Spot": round(spot, 2),
+                "HV20 %": round(hv20, 1),
                 "Rec Spread": f"{short_k:.1f} / {long_k:.1f} C",
                 "Short Strike": short_k,
                 "Long Strike": long_k,
@@ -249,6 +258,7 @@ with st.sidebar:
 
     st.divider()
     min_spot = st.number_input("Min Stock Price ($)", min_value=0.0, max_value=200.0, value=25.0, step=5.0)
+    min_hv_pct = st.number_input("Min 20d Volatility / IV Proxy (%)", min_value=0.0, max_value=200.0, value=0.0, step=5.0)
     bars_back = st.selectbox("Backtest Window (Trading Days)", [14, 30, 60, 126, 252], index=3)
     tickers_txt = st.text_area("Tickers", ", ".join(DEFAULT_TICKERS), height=90)
     tickers = tuple(t.strip().upper() for t in tickers_txt.split(",") if t.strip())
@@ -266,6 +276,7 @@ df_live = build_live_snapshot(
     pop_min_pct=pop_min_pct,
     pop_max_pct=pop_max_pct,
     min_spot=min_spot,
+    min_hv_pct=min_hv_pct,
     require_below_ema20=require_below_ema20,
     otm_pct=otm_pct,
 )
@@ -285,6 +296,7 @@ df_out = run_six_dial_scan(
     pop_min_pct=pop_min_pct,
     pop_max_pct=pop_max_pct,
     min_spot=min_spot,
+    min_hv_pct=min_hv_pct,
     require_below_ema20=require_below_ema20,
     otm_pct=otm_pct,
     exit_day=exit_day,
