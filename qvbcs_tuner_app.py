@@ -38,7 +38,6 @@ if not check_password():
     st.stop()
 
 
-# Deduplicated Equities & ETFs from updated watchlist
 DEFAULT_TICKERS = [
     "AAPL", "ADBE", "ALAB", "AMAT", "AMD", "AMZN", "ANT", "APP", "ARM", "ASML",
     "AVAV", "AVGO", "B", "BABA", "CAT", "CEG", "COIN", "COHR", "COP", "COST",
@@ -124,7 +123,6 @@ def bs_delta_theta(
     r: float = 0.042,
     side: str = "call",
 ) -> tuple[float, float]:
-    """Compute Black-Scholes |Delta| and daily Theta per share from yfinance IV."""
     if spot <= 0 or strike <= 0 or dte <= 0 or iv <= 0 or np.isnan(iv):
         return np.nan, np.nan
     t = max(dte / 365.0, 1e-5)
@@ -145,12 +143,7 @@ def bs_delta_theta(
 def load_vix_series(period: str = "2y") -> pd.Series:
     try:
         vix_df = yf.download(
-            "^VIX",
-            period=period,
-            interval="1d",
-            progress=False,
-            auto_adjust=True,
-            multi_level_index=False,
+            "^VIX", period=period, interval="1d", progress=False, auto_adjust=True, multi_level_index=False
         )
         vix_df = flatten_cols(vix_df)
         if vix_df.empty or "Close" not in vix_df.columns:
@@ -184,12 +177,7 @@ def load_ticker_data(tickers: tuple[str, ...], period: str = "2y") -> dict[str, 
     for sym in clean_syms:
         try:
             df = yf.download(
-                sym,
-                period=period,
-                interval="1d",
-                progress=False,
-                auto_adjust=True,
-                multi_level_index=False,
+                sym, period=period, interval="1d", progress=False, auto_adjust=True, multi_level_index=False
             )
             df = flatten_cols(df)
             if df.empty or len(df) < 55:
@@ -214,12 +202,7 @@ def load_ticker_data(tickers: tuple[str, ...], period: str = "2y") -> dict[str, 
 def load_monthly_rsi(sym: str) -> float:
     try:
         mdf = yf.download(
-            sym,
-            period="5y",
-            interval="1mo",
-            progress=False,
-            auto_adjust=True,
-            multi_level_index=False,
+            sym, period="5y", interval="1mo", progress=False, auto_adjust=True, multi_level_index=False
         )
         mdf = flatten_cols(mdf)
         if mdf.empty or len(mdf) < 16 or "Close" not in mdf.columns:
@@ -232,18 +215,14 @@ def load_monthly_rsi(sym: str) -> float:
 
 @st.cache_data(ttl=21600)
 def get_ticker_4pillar_health(sym: str) -> dict:
-    """Visible 4-pillar ticker check: Earnings, R&D, Cash Netting/Burn, Share Dilution."""
     out = {
-        "earnings_dt": None,
         "earnings_txt": "Clear",
         "rd_txt": "N/A",
         "cash_txt": "N/A",
         "shares_txt": "N/A",
-        "burn_or_dilute": False,
     }
     try:
         t = yf.Ticker(sym)
-        # Pillar 1: Next Earnings Date
         cal = t.calendar
         dates_found = []
         if isinstance(cal, dict):
@@ -266,15 +245,9 @@ def get_ticker_4pillar_health(sym: str) -> dict:
         if future_eds:
             nxt = min(future_eds)
             days_away = int((nxt - today).days)
-            out["earnings_dt"] = nxt.strftime("%Y-%m-%d")
             out["earnings_txt"] = f"⚠️ {days_away}d ({nxt.strftime('%b %d')})" if days_away <= 45 else f"Clear ({days_away}d)"
 
-        # Skip corporate statement lines for ETFs/Funds
-        quote_type = ""
-        try:
-            quote_type = getattr(t.fast_info, "quote_type", "") or ""
-        except Exception:
-            quote_type = ""
+        quote_type = getattr(t.fast_info, "quote_type", "") or ""
         if quote_type in {"ETF", "INDEX", "MUTUALFUND"}:
             out["rd_txt"] = "ETF"
             out["cash_txt"] = "ETF"
@@ -306,43 +279,27 @@ def get_ticker_4pillar_health(sym: str) -> dict:
         if shares.empty:
             shares = _series(inc, ["Diluted Average Shares", "Basic Average Shares"])
 
-        # Pillar 2: R&D % of Revenue
         if not rd.empty and not rev.empty and float(rev.iloc[0]) > 0:
-            rd_pct = (float(rd.iloc[0]) / float(rev.iloc[0])) * 100.0
-            out["rd_txt"] = f"{rd_pct:.1f}%"
+            out["rd_txt"] = f"{(float(rd.iloc[0]) / float(rev.iloc[0])) * 100.0:.1f}%"
 
-        # Pillar 3: Making Money (Netting FCF vs Burning Cash)
         making_money = False
         if not ocf.empty:
             fcf = float(ocf.iloc[0]) - (abs(float(capex.iloc[0])) if not capex.empty else 0.0)
             making_money = fcf > 0
             if fcf >= 0:
-                if not rev.empty and float(rev.iloc[0]) > 0:
-                    fcf_m = (fcf / float(rev.iloc[0])) * 100.0
-                    out["cash_txt"] = f"NET +{fcf_m:.1f}%"
-                else:
-                    out["cash_txt"] = f"NET +${fcf/1e6:,.0f}M"
+                out["cash_txt"] = f"NET +{(fcf / float(rev.iloc[0])) * 100.0:.1f}%" if (not rev.empty and float(rev.iloc[0]) > 0) else f"NET +${fcf/1e6:,.0f}M"
             else:
-                if not cash_bal.empty and float(cash_bal.iloc[0]) > 0:
-                    runway_q = float(cash_bal.iloc[0]) / abs(fcf)
-                    out["cash_txt"] = f"BURN ({runway_q:.1f}Q)"
-                else:
-                    out["cash_txt"] = f"BURN (-${abs(fcf)/1e6:,.0f}M)"
-                out["burn_or_dilute"] = True
+                out["cash_txt"] = f"BURN ({float(cash_bal.iloc[0]) / abs(fcf):.1f}Q)" if (not cash_bal.empty and float(cash_bal.iloc[0]) > 0) else f"BURN (-${abs(fcf)/1e6:,.0f}M)"
         elif not net_inc.empty:
             ni = float(net_inc.iloc[0])
             making_money = ni > 0
             out["cash_txt"] = f"{'PROFIT' if ni > 0 else 'LOSS'} (${ni/1e6:,.0f}M)"
-            if ni < 0:
-                out["burn_or_dilute"] = True
 
-        # Pillar 4: Share Dilution / Offerings
         if len(shares) >= 5 and float(shares.iloc[4]) > 0:
             sh_yoy = ((float(shares.iloc[0]) - float(shares.iloc[4])) / float(shares.iloc[4])) * 100.0
             issued_recent = (not issuance.empty) and (float(issuance.iloc[0]) > 0)
             if sh_yoy > 3.0 or (issued_recent and not making_money):
                 out["shares_txt"] = f"⚠️ +{sh_yoy:.1f}%"
-                out["burn_or_dilute"] = True
             elif sh_yoy < -0.5:
                 out["shares_txt"] = f"Buyback {sh_yoy:.1f}%"
             else:
@@ -354,25 +311,9 @@ def get_ticker_4pillar_health(sym: str) -> dict:
 
 @st.cache_data(ttl=900)
 def scan_best_expiry_greeks(
-    sym: str,
-    spot: float,
-    side: str,
-    dte_min: int,
-    dte_max: int,
-    delta_min: float,
-    delta_max: float,
-    width: float,
-    r: float,
+    sym: str, spot: float, side: str, dte_min: int, dte_max: int, delta_min: float, delta_max: float, width: float, r: float
 ) -> dict:
-    """Scan option expirations in [dte_min, dte_max] and disclose exact date, strikes, delta, theta, and volume."""
-    empty_res = {
-        "best_expiry": "—",
-        "spread_str": "—",
-        "delta": np.nan,
-        "theta": np.nan,
-        "opt_vol": 0,
-        "max_dte_found": dte_max,
-    }
+    empty_res = {"best_expiry": "—", "spread_str": "—", "delta": np.nan, "theta": np.nan, "opt_vol": 0}
     try:
         t = yf.Ticker(sym)
         expiries = t.options
@@ -391,8 +332,7 @@ def scan_best_expiry_greeks(
             return empty_res
 
         target_delta = 0.5 * (delta_min + delta_max)
-        best_pick = None
-        best_score = float("inf")
+        best_pick, best_score = None, float("inf")
 
         for dte, exp in candidates[:3]:
             chain = t.option_chain(exp)
@@ -403,13 +343,8 @@ def scan_best_expiry_greeks(
             df["strike"] = pd.to_numeric(df["strike"], errors="coerce")
             df["impliedVolatility"] = pd.to_numeric(df["impliedVolatility"], errors="coerce")
             df["volume"] = pd.to_numeric(df.get("volume", 0), errors="coerce").fillna(0)
-            df["openInterest"] = pd.to_numeric(df.get("openInterest", 0), errors="coerce").fillna(0)
             chain_vol = int(df["volume"].sum())
-
-            if side == "call":
-                otm = df[df["strike"] >= spot * 1.01].sort_values("strike").head(15)
-            else:
-                otm = df[df["strike"] <= spot * 0.99].sort_values("strike", ascending=False).head(15)
+            otm = df[df["strike"] >= spot * 1.01].sort_values("strike").head(15) if side == "call" else df[df["strike"] <= spot * 0.99].sort_values("strike", ascending=False).head(15)
 
             for _, r_opt in otm.iterrows():
                 k = float(r_opt["strike"])
@@ -422,14 +357,12 @@ def scan_best_expiry_greeks(
                 dist = abs(d_val - target_delta)
                 if dist < best_score:
                     best_score = dist
-                    exp_label = f"{pd.to_datetime(exp).strftime('%b %d')} ({dte}d)"
                     best_pick = {
-                        "best_expiry": exp_label,
+                        "best_expiry": f"{pd.to_datetime(exp).strftime('%b %d')} ({dte}d)",
                         "spread_str": f"{k:.1f} / {long_k:.1f} {suffix}",
                         "delta": d_val,
                         "theta": th_val,
                         "opt_vol": chain_vol,
-                        "max_dte_found": dte,
                     }
         if best_pick:
             return best_pick
@@ -439,7 +372,6 @@ def scan_best_expiry_greeks(
         vol_sum = int(pd.to_numeric(df.get("volume", 0), errors="coerce").fillna(0).sum()) if df is not None else 0
         empty_res["best_expiry"] = f"{pd.to_datetime(first_exp).strftime('%b %d')} ({first_dte}d)"
         empty_res["opt_vol"] = vol_sum
-        empty_res["max_dte_found"] = first_dte
         return empty_res
     except Exception:
         return empty_res
@@ -468,85 +400,46 @@ def evaluate_bar_setups(df: pd.DataFrame, idx: int, vix_val: float, macro_shock:
     row = df.iloc[idx]
     prev = df.iloc[idx - 1] if idx > 0 else None
     spot = float(row["Close"])
-    ema20 = float(row["EMA20"])
-    ema50 = float(row["EMA50"])
+    ema20, ema50 = float(row["EMA20"]), float(row["EMA50"])
     bb_up = float(row["BB_UPPER"]) if pd.notna(row["BB_UPPER"]) else ema20 * 1.05
     rsi = float(row["RSI14"]) if pd.notna(row["RSI14"]) else np.nan
     pop_pct = float(row["RET_PCT"]) if pd.notna(row["RET_PCT"]) else 0.0
 
-    if macro_shock or (pd.notna(vix_val) and vix_val >= 20.0):
-        regime = "HMR"
-    elif pd.notna(vix_val) and vix_val <= 14.0:
-        regime = "LMR"
-    else:
-        regime = "NEUTRAL"
-
+    regime = "HMR" if (macro_shock or (pd.notna(vix_val) and vix_val >= 20.0)) else ("LMR" if (pd.notna(vix_val) and vix_val <= 14.0) else "NEUTRAL")
     rej = is_rejection_candle(row, prev)
-    stretched_above_ema20 = (spot > ema20 * 1.02) or (spot >= bb_up * 0.99)
-    setup_a = pd.notna(rsi) and (rsi > 60.0) and stretched_above_ema20 and rej
-
-    ema20_flat_or_down = is_flat_or_declining_ema(df["EMA20"], idx, lookback=3)
-    at_or_below_ema20 = spot <= ema20 * 1.005
-    near_ema50_or_bb = (abs(spot - ema50) / max(ema50, 1e-6) <= 0.025) or (spot >= bb_up * 0.98) or (spot <= ema20)
+    setup_a = pd.notna(rsi) and (rsi > 60.0) and ((spot > ema20 * 1.02) or (spot >= bb_up * 0.99)) and rej
     setup_b = (
-        pd.notna(rsi)
-        and (42.0 <= rsi <= 55.0)
-        and rej
-        and ema20_flat_or_down
-        and at_or_below_ema20
-        and near_ema50_or_bb
+        pd.notna(rsi) and (42.0 <= rsi <= 55.0) and rej
+        and is_flat_or_declining_ema(df["EMA20"], idx, 3)
+        and (spot <= ema20 * 1.005)
+        and ((abs(spot - ema50) / max(ema50, 1e-6) <= 0.025) or (spot >= bb_up * 0.98) or (spot <= ema20))
     )
-
     qvbcs_valid = (pd.notna(rsi) and rsi >= 42.0) and (setup_a or setup_b)
 
     if regime == "HMR" and qvbcs_valid:
-        setup_tag = "Setup A (Overbought Fade)" if setup_a else "Setup B (Wave 2 EMA Rejection)"
         strategy = "QVBCS"
-        dte_plan = STRATEGY_PRESETS["QVBCS"]["plan"]
     elif regime == "HMR" and pd.notna(rsi) and rsi > 60.0:
-        setup_tag = "HMR Overbought Rally (D-RSI > 60)"
         strategy = "BCVS"
-        dte_plan = STRATEGY_PRESETS["BCVS"]["plan"]
     elif pd.notna(rsi) and (25.0 <= rsi <= 32.0):
-        setup_tag = "Oversold Capitulation (D-RSI 25–32)"
         strategy = "OS-BPVS"
-        dte_plan = STRATEGY_PRESETS["OS-BPVS"]["plan"]
-    elif regime in {"NEUTRAL", "LMR"} and pd.notna(rsi) and (42.0 <= rsi <= 55.0):
-        rising_trend = is_rising_ema(df["EMA20"], idx, 3) and is_rising_ema(df["EMA50"], idx, 3)
-        above_trend = (spot >= ema20 * 0.99) and (spot >= ema50 * 0.98)
-        if rising_trend and above_trend:
-            setup_tag = "Neutral Pullback Above Rising EMA20/50"
-            strategy = "BPVS"
-            dte_plan = STRATEGY_PRESETS["BPVS"]["plan"]
-        else:
-            setup_tag = "Neutral RSI 42–55 (Trend Flat)"
-            strategy = "WAIT"
-            dte_plan = "—"
+    elif regime in {"NEUTRAL", "LMR"} and pd.notna(rsi) and (42.0 <= rsi <= 55.0) and is_rising_ema(df["EMA20"], idx, 3) and is_rising_ema(df["EMA50"], idx, 3) and (spot >= ema20 * 0.99) and (spot >= ema50 * 0.98):
+        strategy = "BPVS"
     else:
-        setup_tag = "No Regime Match"
         strategy = "WAIT"
-        dte_plan = "—"
 
     return {
         "regime": regime,
         "strategy": strategy,
-        "setup_tag": setup_tag,
-        "dte_plan": dte_plan,
+        "dte_plan": STRATEGY_PRESETS[strategy]["plan"] if strategy in STRATEGY_PRESETS else "—",
         "qvbcs_signal": (regime == "HMR" and qvbcs_valid),
         "rsi": round(float(rsi), 1) if pd.notna(rsi) else np.nan,
         "pop_pct": round(pop_pct, 2),
-        "ema20": round(ema20, 2),
-        "ema50": round(ema50, 2),
     }
 
 
 def render_top_dials(regime: str, vix_val: float, compass_angle: int, direction_label: str, sub_label: str):
-    """Render clean Macro Regime Dial (left) and Trend & Momentum Compass (right)."""
     needle_deg = -65 if regime == "HMR" else (0 if regime == "NEUTRAL" else 65)
-    regime_title = (
-        "HMR (HIGH MACRO REGIME)" if regime == "HMR"
-        else ("LMR (LOW MACRO REGIME)" if regime == "LMR" else "NEUTRAL MACRO REGIME")
-    )
+    regime_title = "HMR (HIGH MACRO REGIME)" if regime == "HMR" else ("LMR (LOW MACRO REGIME)" if regime == "LMR" else "NEUTRAL MACRO REGIME")
     regime_color = "#ff5a36" if regime == "HMR" else ("#38bdf8" if regime == "LMR" else "#eab308")
     vix_str = f"VIX: {vix_val:.1f}" if pd.notna(vix_val) else "VIX: N/A"
 
@@ -557,10 +450,8 @@ def render_top_dials(regime: str, vix_val: float, compass_angle: int, direction_
         <svg viewBox="0 0 320 175" style="width:100%;max-width:340px;height:auto;">
           <defs>
             <linearGradient id="regGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-              <stop offset="0%" stop-color="#ef4444"/>
-              <stop offset="35%" stop-color="#f59e0b"/>
-              <stop offset="68%" stop-color="#22c55e"/>
-              <stop offset="100%" stop-color="#38bdf8"/>
+              <stop offset="0%" stop-color="#ef4444"/><stop offset="35%" stop-color="#f59e0b"/>
+              <stop offset="68%" stop-color="#22c55e"/><stop offset="100%" stop-color="#38bdf8"/>
             </linearGradient>
           </defs>
           <path d="M 40 145 A 120 120 0 0 1 280 145" fill="none" stroke="url(#regGrad)" stroke-width="22" stroke-linecap="round"/>
@@ -577,7 +468,6 @@ def render_top_dials(regime: str, vix_val: float, compass_angle: int, direction_
         <div style="font-size:12px;color:#94a3b8;">({vix_str})</div>
         <div style="font-size:12px;font-weight:700;margin-top:4px;">CURRENT REGIME: {regime_title}</div>
       </div>
-
       <div style="background:#111827;border:1px solid #1f2937;border-radius:12px;padding:16px;text-align:center;">
         <div style="font-size:13px;font-weight:700;letter-spacing:0.08em;color:#cbd5e1;margin-bottom:6px;">TREND &amp; MOMENTUM COMPASS</div>
         <svg viewBox="0 0 320 175" style="width:100%;max-width:340px;height:auto;">
@@ -592,8 +482,7 @@ def render_top_dials(regime: str, vix_val: float, compass_angle: int, direction_
           <text x="110" y="94" text-anchor="middle" fill="#e2e8f0" font-size="11" font-weight="700">W</text>
           <text x="210" y="94" text-anchor="middle" fill="#e2e8f0" font-size="11" font-weight="700">E</text>
           <g transform="translate(160,90) rotate({compass_angle})">
-            <polygon points="-6,0 0,-48 6,0" fill="#ef4444"/>
-            <polygon points="-6,0 0,48 6,0" fill="#e2e8f0"/>
+            <polygon points="-6,0 0,-48 6,0" fill="#ef4444"/><polygon points="-6,0 0,48 6,0" fill="#e2e8f0"/>
             <circle cx="0" cy="0" r="7" fill="#0f172a" stroke="#f8fafc" stroke-width="2"/>
           </g>
         </svg>
@@ -606,16 +495,9 @@ def render_top_dials(regime: str, vix_val: float, compass_angle: int, direction_
 
 
 def build_live_snapshot(
-    data: dict[str, pd.DataFrame],
-    min_spot: float,
-    min_hv_pct: float,
-    min_opt_vol: int,
-    otm_pct: float,
-    macro_shock: bool,
-    vix_override: float | None,
-    delta_band: tuple[float, float],
-    r_rate: float,
-    spread_width: float = 5.0,
+    data: dict[str, pd.DataFrame], min_spot: float, min_hv_pct: float, min_opt_vol: int,
+    otm_pct: float, macro_shock: bool, vix_override: float | None, delta_band: tuple[float, float],
+    r_rate: float, spread_width: float = 5.0,
 ) -> pd.DataFrame:
     live_rows = []
     for sym, df in data.items():
@@ -632,72 +514,36 @@ def build_live_snapshot(
         ev = evaluate_bar_setups(df, idx, vix_val=vix_val, macro_shock=macro_shock)
         strat = ev["strategy"]
         preset = STRATEGY_PRESETS.get(strat)
+        side = preset["side"] if preset else "call"
+        dte_min, dte_max = preset["dte_range"] if preset else (14, 45)
 
-        if preset:
-            side = preset["side"]
-            dte_min, dte_max = preset["dte_range"]
-            greeks = scan_best_expiry_greeks(
-                sym=sym,
-                spot=spot,
-                side=side,
-                dte_min=dte_min,
-                dte_max=dte_max,
-                delta_min=delta_band[0],
-                delta_max=delta_band[1],
-                width=spread_width,
-                r=r_rate,
-            )
-            opt_vol = greeks["opt_vol"]
-            if opt_vol < min_opt_vol:
-                continue
-            if greeks["spread_str"] != "—":
-                rec_spread = greeks["spread_str"]
-            else:
-                raw_k = spot * (1.0 + otm_pct / 100.0) if side == "call" else spot * (1.0 - otm_pct / 100.0)
-                sk = snap_strike(raw_k, spot, side=side)
-                lk = round(sk + spread_width, 2) if side == "call" else round(max(0.5, sk - spread_width), 2)
-                rec_spread = f"{sk:.1f} / {lk:.1f} {'C' if side == 'call' else 'P'}"
-            best_exp = greeks["best_expiry"]
-            delta_val = greeks["delta"]
-            theta_val = greeks["theta"]
+        greeks = scan_best_expiry_greeks(
+            sym=sym, spot=spot, side=side, dte_min=dte_min, dte_max=dte_max,
+            delta_min=delta_band[0], delta_max=delta_band[1], width=spread_width, r=r_rate,
+        )
+        if greeks["opt_vol"] < min_opt_vol:
+            continue
+        if greeks["spread_str"] != "—":
+            rec_spread = greeks["spread_str"]
         else:
-            greeks = scan_best_expiry_greeks(
-                sym=sym,
-                spot=spot,
-                side="call",
-                dte_min=14,
-                dte_max=45,
-                delta_min=delta_band[0],
-                delta_max=delta_band[1],
-                width=spread_width,
-                r=r_rate,
-            )
-            opt_vol = greeks["opt_vol"]
-            if opt_vol < min_opt_vol:
-                continue
-            sk = snap_strike(spot * (1.0 + otm_pct / 100.0), spot, side="call")
-            lk = round(sk + spread_width, 2)
-            rec_spread = f"{sk:.1f} / {lk:.1f} C"
-            best_exp = greeks["best_expiry"]
-            delta_val = greeks["delta"]
-            theta_val = greeks["theta"]
+            raw_k = spot * (1.0 + otm_pct / 100.0) if side == "call" else spot * (1.0 - otm_pct / 100.0)
+            sk = snap_strike(raw_k, spot, side=side)
+            lk = round(sk + spread_width, 2) if side == "call" else round(max(0.5, sk - spread_width), 2)
+            rec_spread = f"{sk:.1f} / {lk:.1f} {'C' if side == 'call' else 'P'}"
 
-        rsi_m = load_monthly_rsi(sym)
         health = get_ticker_4pillar_health(sym)
-
         live_rows.append({
             "Ticker": sym,
             "Spot": round(spot, 2),
             "Strategy": strat,
             "RSI 14D": ev["rsi"],
-            "RSI 14M": rsi_m,
-            "Setup / Trigger": ev["setup_tag"],
+            "RSI 14M": load_monthly_rsi(sym),
             "DTE / Swing Plan": ev["dte_plan"],
-            "Best Expiry & DTE": best_exp,
+            "Best Expiry & DTE": greeks["best_expiry"],
             "Rec Spread": rec_spread,
-            "Delta (Δ)": delta_val,
-            "Theta (θ)": theta_val,
-            "Opt Vol": opt_vol,
+            "Delta (Δ)": greeks["delta"],
+            "Theta (θ)": greeks["theta"],
+            "Opt Vol": greeks["opt_vol"],
             "Earnings": health["earnings_txt"],
             "R&D": health["rd_txt"],
             "Cash (FCF)": health["cash_txt"],
@@ -714,14 +560,8 @@ def build_live_snapshot(
 
 
 def run_qvbcs_swing_scan(
-    data: dict[str, pd.DataFrame],
-    min_spot: float,
-    min_hv_pct: float,
-    otm_pct: float,
-    bars_back: int,
-    macro_shock: bool,
-    vix_override: float | None,
-    spread_width: float = 5.0,
+    data: dict[str, pd.DataFrame], min_spot: float, min_hv_pct: float, otm_pct: float,
+    bars_back: int, macro_shock: bool, vix_override: float | None, spread_width: float = 5.0,
 ) -> pd.DataFrame:
     rows = []
     for sym, df in data.items():
@@ -745,31 +585,26 @@ def run_qvbcs_swing_scan(
             def horizon_stats(k: int):
                 sub = fwd.iloc[:k]
                 if sub.empty:
-                    return np.nan, np.nan
-                max_hi = round(float(sub["High"].max()), 2)
-                cush = round(((short_k - max_hi) / short_k) * 100.0, 1)
-                return cush, max_hi
+                    return np.nan
+                max_hi = float(sub["High"].max())
+                return round(((short_k - max_hi) / short_k) * 100.0, 1)
 
-            c3, h3 = horizon_stats(min(3, len(fwd)))
-            c5, h5 = horizon_stats(min(5, len(fwd)))
-            c7, h7 = horizon_stats(min(7, len(fwd)))
             rows.append({
                 "Ticker": sym,
                 "Date": df.index[i].strftime("%Y-%m-%d"),
-                "Setup": ev["setup_tag"],
+                "Strategy": "QVBCS",
                 "Spot": round(spot, 2),
                 "Rec Spread": f"{short_k:.1f} / {long_k:.1f} C",
                 "RSI 14D": ev["rsi"],
                 "Pop %": ev["pop_pct"],
-                "Day 3 Cushion %": c3,
-                "Day 5 Cushion %": c5,
-                "Day 7 Cushion %": c7,
-                "Exit Rule": "50% GTC / Day 7–8 Cut",
+                "Day 3 Cushion %": horizon_stats(min(3, len(fwd))),
+                "Day 5 Cushion %": horizon_stats(min(5, len(fwd))),
+                "Day 7 Cushion %": horizon_stats(min(7, len(fwd))),
+                "Swing Plan": STRATEGY_PRESETS["QVBCS"]["plan"],
             })
     return pd.DataFrame(rows)
 
 
-# --- Sidebar Controls ---
 with st.sidebar:
     c_top1, c_top2 = st.columns([3, 1])
     c_top1.markdown("### 🔒 QVBCS Tuner (Unlocked)")
@@ -781,21 +616,18 @@ with st.sidebar:
     vix_series = load_vix_series("2y")
     latest_vix = float(vix_series.iloc[-1]) if not vix_series.empty else np.nan
     use_vix_override = st.checkbox("Override Live VIX", value=False)
-    vix_override_val = (
-        st.number_input("Manual VIX Value", min_value=8.0, max_value=90.0, value=22.0, step=0.5)
-        if use_vix_override
-        else None
-    )
+    vix_override_val = st.number_input("Manual VIX Value", 8.0, 90.0, 22.0, 0.5) if use_vix_override else None
     macro_shock = st.checkbox("Hawkish / High-Rate / Dollar Shock (Force HMR)", value=False)
 
     st.divider()
     st.subheader("QVBCS & Universe Filters")
-    min_spot = st.number_input("Min Stock Price ($)", min_value=0.0, max_value=500.0, value=15.0, step=5.0)
-    min_hv_pct = st.number_input("Min 20d Volatility / IV Proxy (%)", min_value=0.0, max_value=200.0, value=50.0, step=5.0)
-    min_opt_vol = st.number_input("Min Options Volume (Contracts)", min_value=0, max_value=500000, value=100, step=50)
+    min_spot = st.number_input("Min Stock Price ($)", 0.0, 500.0, 15.0, 5.0)
+    min_hv_pct = st.number_input("Min 20d Volatility / IV Proxy (%)", 0.0, 200.0, 50.0, 5.0)
+    min_opt_vol = st.number_input("Min Options Volume (Contracts)", 0, 500000, 100, 50)
     delta_band = st.slider("Target Short Delta Band (|Δ|)", 0.10, 0.45, (0.20, 0.35), 0.05)
     otm_pct = st.slider("Fallback Strike % OTM", 1.0, 15.0, 10.5, 0.5)
     show_wait_rows = st.checkbox("Include WAIT Tickers in Table", value=False)
+    show_history_table = st.checkbox("Show Historical Scan Table", value=False)
 
     with st.expander("Backtest & Watchlist Settings", expanded=False):
         bars_back = st.selectbox("Backtest Window (Trading Days)", [14, 30, 60, 126, 252], index=3)
@@ -803,19 +635,12 @@ with st.sidebar:
 
     tickers = tuple(dict.fromkeys(t.strip().upper() for t in tickers_txt.split(",") if t.strip()))
 
-# --- Active Regime & Compass State ---
 active_vix = vix_override_val if (use_vix_override and vix_override_val is not None) else latest_vix
-if macro_shock or (pd.notna(active_vix) and active_vix >= 20.0):
-    active_regime = "HMR"
-elif pd.notna(active_vix) and active_vix <= 14.0:
-    active_regime = "LMR"
-else:
-    active_regime = "NEUTRAL"
+active_regime = "HMR" if (macro_shock or (pd.notna(active_vix) and active_vix >= 20.0)) else ("LMR" if (pd.notna(active_vix) and active_vix <= 14.0) else "NEUTRAL")
 
 data = load_ticker_data(tickers, period="2y")
 r_rate = load_risk_free_rate()
 
-# Compute market breadth / compass direction across loaded universe
 rsi_vals = [float(df["RSI14"].iloc[-1]) for df in data.values() if not df.empty and pd.notna(df["RSI14"].iloc[-1])]
 avg_rsi = float(np.mean(rsi_vals)) if rsi_vals else 50.0
 if avg_rsi >= 58:
@@ -829,23 +654,12 @@ st.title("🎛️ QVBCS Quick-Swing & 4-Strategy Regime Router")
 render_top_dials(active_regime, active_vix, compass_angle, dir_label, sub_label)
 
 df_live = build_live_snapshot(
-    data=data,
-    min_spot=min_spot,
-    min_hv_pct=min_hv_pct,
-    min_opt_vol=min_opt_vol,
-    otm_pct=otm_pct,
-    macro_shock=macro_shock,
-    vix_override=vix_override_val,
-    delta_band=delta_band,
-    r_rate=r_rate,
+    data=data, min_spot=min_spot, min_hv_pct=min_hv_pct, min_opt_vol=min_opt_vol,
+    otm_pct=otm_pct, macro_shock=macro_shock, vix_override=vix_override_val,
+    delta_band=delta_band, r_rate=r_rate,
 )
+df_display = df_live[df_live["Strategy"] != "WAIT"].copy() if (not df_live.empty and not show_wait_rows) else df_live.copy()
 
-if not df_live.empty and not show_wait_rows:
-    df_display = df_live[df_live["Strategy"] != "WAIT"].copy()
-else:
-    df_display = df_live.copy()
-
-# Compact 4-Card KPI Strip
 k1, k2, k3, k4 = st.columns(4)
 k1.metric("Active VIX / Regime", f"{active_vix:.1f} ({active_regime})" if pd.notna(active_vix) else active_regime)
 k2.metric("Actionable Setups", int((df_live["Strategy"] != "WAIT").sum()) if not df_live.empty else 0)
@@ -858,30 +672,26 @@ if not df_display.empty:
 else:
     st.info("No tickers matched the active Spot ($15+), Volatility (50%+), Options Volume, and Strategy filters.")
 
-st.divider()
-st.subheader("2. QVBCS (14–21 DTE | Quick Swing) Historical Scan & Cushion")
-df_out = run_qvbcs_swing_scan(
-    data=data,
-    min_spot=min_spot,
-    min_hv_pct=min_hv_pct,
-    otm_pct=otm_pct,
-    bars_back=bars_back,
-    macro_shock=macro_shock,
-    vix_override=vix_override_val,
-)
-if df_out.empty:
-    st.info("No historical QVBCS signals matched in this window under the active regime and D-RSI ≥ 42 filters.")
-else:
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("QVBCS Signals Matched", len(df_out))
-    c2.metric("Avg Day 3 Cushion", f"{df_out['Day 3 Cushion %'].mean():.1f}%" if df_out["Day 3 Cushion %"].notna().any() else "N/A")
-    c3.metric("Avg Day 5 Cushion", f"{df_out['Day 5 Cushion %'].mean():.1f}%" if df_out["Day 5 Cushion %"].notna().any() else "N/A")
-    c4.metric("Avg Day 7 Cushion", f"{df_out['Day 7 Cushion %'].mean():.1f}%" if df_out["Day 7 Cushion %"].notna().any() else "N/A")
-    display_df = df_out.sort_values("Date", ascending=False)
-    st.dataframe(display_df, use_container_width=True, hide_index=True)
-    st.download_button(
-        "Download QVBCS Swing CSV",
-        display_df.to_csv(index=False).encode("utf-8"),
-        file_name="qvbcs_4strategy_router_data.csv",
-        mime="text/csv",
+if show_history_table:
+    st.divider()
+    st.subheader("2. QVBCS Historical Scan & Cushion")
+    df_out = run_qvbcs_swing_scan(
+        data=data, min_spot=min_spot, min_hv_pct=min_hv_pct, otm_pct=otm_pct,
+        bars_back=bars_back, macro_shock=macro_shock, vix_override=vix_override_val,
     )
+    if df_out.empty:
+        st.info("No historical QVBCS signals matched in this window under the active regime and D-RSI ≥ 42 filters.")
+    else:
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("QVBCS Signals Matched", len(df_out))
+        c2.metric("Avg Day 3 Cushion", f"{df_out['Day 3 Cushion %'].mean():.1f}%" if df_out["Day 3 Cushion %"].notna().any() else "N/A")
+        c3.metric("Avg Day 5 Cushion", f"{df_out['Day 5 Cushion %'].mean():.1f}%" if df_out["Day 5 Cushion %"].notna().any() else "N/A")
+        c4.metric("Avg Day 7 Cushion", f"{df_out['Day 7 Cushion %'].mean():.1f}%" if df_out["Day 7 Cushion %"].notna().any() else "N/A")
+        display_df = df_out.sort_values("Date", ascending=False)
+        st.dataframe(display_df, use_container_width=True, hide_index=True)
+        st.download_button(
+            "Download QVBCS Swing CSV",
+            display_df.to_csv(index=False).encode("utf-8"),
+            file_name="qvbcs_4strategy_router_data.csv",
+            mime="text/csv",
+        )
