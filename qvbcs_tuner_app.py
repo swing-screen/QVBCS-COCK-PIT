@@ -140,15 +140,15 @@ def bs_delta_theta(
 
 
 @st.cache_data(ttl=300)
-def load_vix_series(period: str = "2y") -> pd.Series:
+def load_macro_series(symbol: str, period: str = "6mo") -> pd.Series:
     try:
-        vix_df = yf.download(
-            "^VIX", period=period, interval="1d", progress=False, auto_adjust=True, multi_level_index=False
+        df = yf.download(
+            symbol, period=period, interval="1d", progress=False, auto_adjust=True, multi_level_index=False
         )
-        vix_df = flatten_cols(vix_df)
-        if vix_df.empty or "Close" not in vix_df.columns:
+        df = flatten_cols(df)
+        if df.empty or "Close" not in df.columns:
             return pd.Series(dtype=float)
-        s = vix_df["Close"].copy()
+        s = pd.to_numeric(df["Close"], errors="coerce").dropna()
         s.index = pd.to_datetime(s.index).normalize()
         return s
     except Exception:
@@ -156,22 +156,127 @@ def load_vix_series(period: str = "2y") -> pd.Series:
 
 
 @st.cache_data(ttl=300)
+def load_four_macro_indicators() -> dict:
+    oil = load_macro_series("CL=F", "6mo")
+    dxy = load_macro_series("DX-Y.NYB", "6mo")
+    vix = load_macro_series("^VIX", "2y")
+    rates = load_macro_series("^TNX", "6mo")
+    rate_symbol = "10Y (^TNX)"
+    if rates.empty:
+        rates = load_macro_series("^IRX", "6mo")
+        rate_symbol = "3M (^IRX)"
+
+    def _stats(s: pd.Series) -> tuple[float, float]:
+        if s.empty:
+            return np.nan, np.nan
+        last_val = float(s.iloc[-1])
+        chg_pct = ((last_val - float(s.iloc[-2])) / float(s.iloc[-2]) * 100.0) if len(s) >= 2 and float(s.iloc[-2]) != 0 else 0.0
+        return last_val, chg_pct
+
+    oil_val, oil_chg = _stats(oil)
+    dxy_val, dxy_chg = _stats(dxy)
+    vix_val, vix_chg = _stats(vix)
+    rate_val, rate_chg = _stats(rates)
+
+    return {
+        "oil": {"label": "Crude Oil (CL=F)", "val": oil_val, "chg_pct": oil_chg, "series": oil},
+        "dxy": {"label": "US Dollar (DXY)", "val": dxy_val, "chg_pct": dxy_chg, "series": dxy},
+        "vix": {"label": "VIX (^VIX)", "val": vix_val, "chg_pct": vix_chg, "series": vix},
+        "rate": {"label": rate_symbol, "val": rate_val, "chg_pct": rate_chg, "series": rates},
+    }
+
+
+def classify_four_macro_regime(
+    macro: dict,
+    oil_override: float | None = None,
+    dxy_override: float | None = None,
+    vix_override: float | None = None,
+    rate_override: float | None = None,
+    macro_shock: bool = False,
+) -> tuple[str, float, dict[str, str]]:
+    oil_v = oil_override if oil_override is not None else macro["oil"]["val"]
+    dxy_v = dxy_override if dxy_override is not None else macro["dxy"]["val"]
+    vix_v = vix_override if vix_override is not None else macro["vix"]["val"]
+    rate_v = rate_override if rate_override is not None else macro["rate"]["val"]
+
+    signals = {}
+    scores = []
+
+    if pd.notna(oil_v):
+        if oil_v >= 85.0 or macro["oil"]["chg_pct"] >= 3.0:
+            signals["oil"] = "HMR"
+            scores.append(1.0)
+        elif oil_v <= 68.0:
+            signals["oil"] = "LMR"
+            scores.append(-1.0)
+        else:
+            signals["oil"] = "NEUTRAL"
+            scores.append(0.0)
+    else:
+        signals["oil"] = "N/A"
+
+    if pd.notna(dxy_v):
+        if dxy_v >= 105.0 or macro["dxy"]["chg_pct"] >= 0.8:
+            signals["dxy"] = "HMR"
+            scores.append(1.0)
+        elif dxy_v <= 100.0:
+            signals["dxy"] = "LMR"
+            scores.append(-1.0)
+        else:
+            signals["dxy"] = "NEUTRAL"
+            scores.append(0.0)
+    else:
+        signals["dxy"] = "N/A"
+
+    if pd.notna(vix_v):
+        if vix_v >= 20.0:
+            signals["vix"] = "HMR"
+            scores.append(1.0)
+        elif vix_v <= 14.0:
+            signals["vix"] = "LMR"
+            scores.append(-1.0)
+        else:
+            signals["vix"] = "NEUTRAL"
+            scores.append(0.0)
+    else:
+        signals["vix"] = "N/A"
+
+    if pd.notna(rate_v):
+        if rate_v >= 4.50 or macro["rate"]["chg_pct"] >= 3.0:
+            signals["rate"] = "HMR"
+            scores.append(1.0)
+        elif rate_v <= 3.50:
+            signals["rate"] = "LMR"
+            scores.append(-1.0)
+        else:
+            signals["rate"] = "NEUTRAL"
+            scores.append(0.0)
+    else:
+        signals["rate"] = "N/A"
+
+    avg_score = float(np.mean(scores)) if scores else 0.0
+    if macro_shock or avg_score >= 0.35:
+        regime = "HMR"
+    elif avg_score <= -0.35:
+        regime = "LMR"
+    else:
+        regime = "NEUTRAL"
+    return regime, avg_score, signals
+
+
+@st.cache_data(ttl=300)
 def load_risk_free_rate() -> float:
-    try:
-        irx = yf.download("^IRX", period="5d", interval="1d", progress=False, multi_level_index=False)
-        irx = flatten_cols(irx)
-        if not irx.empty and "Close" in irx.columns:
-            val = float(irx["Close"].dropna().iloc[-1])
-            if 0 < val < 20:
-                return val / 100.0
-    except Exception:
-        pass
+    irx = load_macro_series("^IRX", "5d")
+    if not irx.empty:
+        val = float(irx.iloc[-1])
+        if 0 < val < 20:
+            return val / 100.0
     return 0.042
 
 
 @st.cache_data(ttl=300)
 def load_ticker_data(tickers: tuple[str, ...], period: str = "2y") -> dict[str, pd.DataFrame]:
-    vix_close = load_vix_series(period=period)
+    vix_close = load_macro_series("^VIX", period=period)
     data = {}
     clean_syms = [s for s in tickers if s not in NON_EQUITY_SKIP]
     for sym in clean_syms:
@@ -396,7 +501,7 @@ def is_rising_ema(ema_series: pd.Series, idx: int, lookback: int = 3) -> bool:
     return float(ema_series.iloc[idx]) > float(ema_series.iloc[idx - lookback])
 
 
-def evaluate_bar_setups(df: pd.DataFrame, idx: int, vix_val: float, macro_shock: bool) -> dict:
+def evaluate_bar_setups(df: pd.DataFrame, idx: int, regime: str) -> dict:
     row = df.iloc[idx]
     prev = df.iloc[idx - 1] if idx > 0 else None
     spot = float(row["Close"])
@@ -405,7 +510,6 @@ def evaluate_bar_setups(df: pd.DataFrame, idx: int, vix_val: float, macro_shock:
     rsi = float(row["RSI14"]) if pd.notna(row["RSI14"]) else np.nan
     pop_pct = float(row["RET_PCT"]) if pd.notna(row["RET_PCT"]) else 0.0
 
-    regime = "HMR" if (macro_shock or (pd.notna(vix_val) and vix_val >= 20.0)) else ("LMR" if (pd.notna(vix_val) and vix_val <= 14.0) else "NEUTRAL")
     rej = is_rejection_candle(row, prev)
     setup_a = pd.notna(rsi) and (rsi > 60.0) and ((spot > ema20 * 1.02) or (spot >= bb_up * 0.99)) and rej
     setup_b = (
@@ -437,16 +541,15 @@ def evaluate_bar_setups(df: pd.DataFrame, idx: int, vix_val: float, macro_shock:
     }
 
 
-def render_top_dials(regime: str, vix_val: float, compass_angle: int, direction_label: str, sub_label: str):
+def render_top_dials(regime: str, macro_score: float, compass_angle: int, direction_label: str, sub_label: str):
     needle_deg = -65 if regime == "HMR" else (0 if regime == "NEUTRAL" else 65)
     regime_title = "HMR (HIGH MACRO REGIME)" if regime == "HMR" else ("LMR (LOW MACRO REGIME)" if regime == "LMR" else "NEUTRAL MACRO REGIME")
     regime_color = "#ff5a36" if regime == "HMR" else ("#38bdf8" if regime == "LMR" else "#eab308")
-    vix_str = f"VIX: {vix_val:.1f}" if pd.notna(vix_val) else "VIX: N/A"
 
     html = f"""
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:18px;font-family:Inter,system-ui,sans-serif;color:#f1f5f9;">
       <div style="background:#111827;border:1px solid #1f2937;border-radius:12px;padding:16px;text-align:center;">
-        <div style="font-size:13px;font-weight:700;letter-spacing:0.08em;color:#cbd5e1;margin-bottom:6px;">MACRO REGIME DIAL</div>
+        <div style="font-size:13px;font-weight:700;letter-spacing:0.08em;color:#cbd5e1;margin-bottom:6px;">4-DRIVER MACRO REGIME DIAL</div>
         <svg viewBox="0 0 320 175" style="width:100%;max-width:340px;height:auto;">
           <defs>
             <linearGradient id="regGrad" x1="0%" y1="0%" x2="100%" y2="0%">
@@ -465,7 +568,7 @@ def render_top_dials(regime: str, vix_val: float, compass_angle: int, direction_
           </g>
         </svg>
         <div style="font-size:22px;font-weight:800;color:{regime_color};margin-top:-8px;">{regime}</div>
-        <div style="font-size:12px;color:#94a3b8;">({vix_str})</div>
+        <div style="font-size:12px;color:#94a3b8;">(Composite Score: {macro_score:+.2f})</div>
         <div style="font-size:12px;font-weight:700;margin-top:4px;">CURRENT REGIME: {regime_title}</div>
       </div>
       <div style="background:#111827;border:1px solid #1f2937;border-radius:12px;padding:16px;text-align:center;">
@@ -496,8 +599,7 @@ def render_top_dials(regime: str, vix_val: float, compass_angle: int, direction_
 
 def build_live_snapshot(
     data: dict[str, pd.DataFrame], min_spot: float, min_hv_pct: float, min_opt_vol: int,
-    otm_pct: float, macro_shock: bool, vix_override: float | None, delta_band: tuple[float, float],
-    r_rate: float, spread_width: float = 5.0,
+    otm_pct: float, regime: str, delta_band: tuple[float, float], r_rate: float, spread_width: float = 5.0,
 ) -> pd.DataFrame:
     live_rows = []
     for sym, df in data.items():
@@ -510,8 +612,7 @@ def build_live_snapshot(
         if spot < min_spot or hv20 < min_hv_pct:
             continue
 
-        vix_val = vix_override if vix_override is not None else float(last.get("VIX", np.nan))
-        ev = evaluate_bar_setups(df, idx, vix_val=vix_val, macro_shock=macro_shock)
+        ev = evaluate_bar_setups(df, idx, regime=regime)
         strat = ev["strategy"]
         preset = STRATEGY_PRESETS.get(strat)
         side = preset["side"] if preset else "call"
@@ -561,7 +662,7 @@ def build_live_snapshot(
 
 def run_qvbcs_swing_scan(
     data: dict[str, pd.DataFrame], min_spot: float, min_hv_pct: float, otm_pct: float,
-    bars_back: int, macro_shock: bool, vix_override: float | None, spread_width: float = 5.0,
+    bars_back: int, regime: str, spread_width: float = 5.0,
 ) -> pd.DataFrame:
     rows = []
     for sym, df in data.items():
@@ -574,8 +675,7 @@ def run_qvbcs_swing_scan(
             hv20 = float(row["HV20_PCT"]) if pd.notna(row["HV20_PCT"]) else 0.0
             if spot < min_spot or hv20 < min_hv_pct:
                 continue
-            vix_val = vix_override if vix_override is not None else float(row.get("VIX", np.nan))
-            ev = evaluate_bar_setups(df, i, vix_val=vix_val, macro_shock=macro_shock)
+            ev = evaluate_bar_setups(df, i, regime=regime)
             if not ev["qvbcs_signal"]:
                 continue
             short_k = snap_strike(spot * (1.0 + otm_pct / 100.0), spot, side="call")
@@ -605,6 +705,8 @@ def run_qvbcs_swing_scan(
     return pd.DataFrame(rows)
 
 
+macro = load_four_macro_indicators()
+
 with st.sidebar:
     c_top1, c_top2 = st.columns([3, 1])
     c_top1.markdown("### 🔒 QVBCS Tuner (Unlocked)")
@@ -612,12 +714,13 @@ with st.sidebar:
         st.session_state["qvbcs_unlocked"] = False
         st.rerun()
 
-    st.subheader("Macro Regime & Router Controls")
-    vix_series = load_vix_series("2y")
-    latest_vix = float(vix_series.iloc[-1]) if not vix_series.empty else np.nan
-    use_vix_override = st.checkbox("Override Live VIX", value=False)
-    vix_override_val = st.number_input("Manual VIX Value", 8.0, 90.0, 22.0, 0.5) if use_vix_override else None
-    macro_shock = st.checkbox("Hawkish / High-Rate / Dollar Shock (Force HMR)", value=False)
+    st.subheader("4-Driver Macro Controls")
+    override_4 = st.checkbox("Override Live Macro Inputs", value=False)
+    oil_ov = st.number_input("Crude Oil ($/bbl)", 20.0, 200.0, float(macro["oil"]["val"]) if pd.notna(macro["oil"]["val"]) else 75.0, 0.5) if override_4 else None
+    dxy_ov = st.number_input("Dollar Index (DXY)", 75.0, 130.0, float(macro["dxy"]["val"]) if pd.notna(macro["dxy"]["val"]) else 104.0, 0.25) if override_4 else None
+    vix_ov = st.number_input("VIX", 8.0, 90.0, float(macro["vix"]["val"]) if pd.notna(macro["vix"]["val"]) else 18.0, 0.5) if override_4 else None
+    rate_ov = st.number_input("Interest Rate (%)", 0.0, 15.0, float(macro["rate"]["val"]) if pd.notna(macro["rate"]["val"]) else 4.25, 0.05) if override_4 else None
+    macro_shock = st.checkbox("Hawkish / Rate / Dollar Shock (Force HMR)", value=False)
 
     st.divider()
     st.subheader("QVBCS & Universe Filters")
@@ -627,7 +730,7 @@ with st.sidebar:
     delta_band = st.slider("Target Short Delta Band (|Δ|)", 0.10, 0.45, (0.20, 0.35), 0.05)
     otm_pct = st.slider("Fallback Strike % OTM", 1.0, 15.0, 10.5, 0.5)
     show_wait_rows = st.checkbox("Include WAIT Tickers in Table", value=False)
-    show_history_table = st.checkbox("Show Historical Scan Table", value=False)
+    show_history_table = st.checkbox("Show Historical Scan Table", value=True)
 
     with st.expander("Backtest & Watchlist Settings", expanded=False):
         bars_back = st.selectbox("Backtest Window (Trading Days)", [14, 30, 60, 126, 252], index=3)
@@ -635,8 +738,14 @@ with st.sidebar:
 
     tickers = tuple(dict.fromkeys(t.strip().upper() for t in tickers_txt.split(",") if t.strip()))
 
-active_vix = vix_override_val if (use_vix_override and vix_override_val is not None) else latest_vix
-active_regime = "HMR" if (macro_shock or (pd.notna(active_vix) and active_vix >= 20.0)) else ("LMR" if (pd.notna(active_vix) and active_vix <= 14.0) else "NEUTRAL")
+active_regime, macro_score, macro_sigs = classify_four_macro_regime(
+    macro,
+    oil_override=oil_ov,
+    dxy_override=dxy_ov,
+    vix_override=vix_ov,
+    rate_override=rate_ov,
+    macro_shock=macro_shock,
+)
 
 data = load_ticker_data(tickers, period="2y")
 r_rate = load_risk_free_rate()
@@ -651,17 +760,27 @@ else:
     compass_angle, dir_label, sub_label = 90, "RANGE / CONSOLIDATING", f"Universe Avg RSI(14D): {avg_rsi:.1f}"
 
 st.title("🎛️ QVBCS Quick-Swing & 4-Strategy Regime Router")
-render_top_dials(active_regime, active_vix, compass_angle, dir_label, sub_label)
+render_top_dials(active_regime, macro_score, compass_angle, dir_label, sub_label)
+
+m1, m2, m3, m4 = st.columns(4)
+oil_disp = oil_ov if oil_ov is not None else macro["oil"]["val"]
+dxy_disp = dxy_ov if dxy_ov is not None else macro["dxy"]["val"]
+vix_disp = vix_ov if vix_ov is not None else macro["vix"]["val"]
+rate_disp = rate_ov if rate_ov is not None else macro["rate"]["val"]
+
+m1.metric(macro["oil"]["label"], f"${oil_disp:.2f}" if pd.notna(oil_disp) else "N/A", f"{macro['oil']['chg_pct']:+.2f}% · {macro_sigs['oil']}")
+m2.metric(macro["dxy"]["label"], f"{dxy_disp:.2f}" if pd.notna(dxy_disp) else "N/A", f"{macro['dxy']['chg_pct']:+.2f}% · {macro_sigs['dxy']}")
+m3.metric(macro["vix"]["label"], f"{vix_disp:.2f}" if pd.notna(vix_disp) else "N/A", f"{macro['vix']['chg_pct']:+.2f}% · {macro_sigs['vix']}")
+m4.metric(macro["rate"]["label"], f"{rate_disp:.2f}%" if pd.notna(rate_disp) else "N/A", f"{macro['rate']['chg_pct']:+.2f}% · {macro_sigs['rate']}")
 
 df_live = build_live_snapshot(
     data=data, min_spot=min_spot, min_hv_pct=min_hv_pct, min_opt_vol=min_opt_vol,
-    otm_pct=otm_pct, macro_shock=macro_shock, vix_override=vix_override_val,
-    delta_band=delta_band, r_rate=r_rate,
+    otm_pct=otm_pct, regime=active_regime, delta_band=delta_band, r_rate=r_rate,
 )
 df_display = df_live[df_live["Strategy"] != "WAIT"].copy() if (not df_live.empty and not show_wait_rows) else df_live.copy()
 
 k1, k2, k3, k4 = st.columns(4)
-k1.metric("Active VIX / Regime", f"{active_vix:.1f} ({active_regime})" if pd.notna(active_vix) else active_regime)
+k1.metric("Active Regime", f"{active_regime} ({macro_score:+.2f})")
 k2.metric("Actionable Setups", int((df_live["Strategy"] != "WAIT").sum()) if not df_live.empty else 0)
 k3.metric("Visible Opt Volume", f"{int(df_display['Opt Vol'].sum()):,}" if not df_display.empty else "0")
 k4.metric("Universe Scanned", f"{len(data)} Tickers")
@@ -677,7 +796,7 @@ if show_history_table:
     st.subheader("2. QVBCS Historical Scan & Cushion")
     df_out = run_qvbcs_swing_scan(
         data=data, min_spot=min_spot, min_hv_pct=min_hv_pct, otm_pct=otm_pct,
-        bars_back=bars_back, macro_shock=macro_shock, vix_override=vix_override_val,
+        bars_back=bars_back, regime=active_regime,
     )
     if df_out.empty:
         st.info("No historical QVBCS signals matched in this window under the active regime and D-RSI ≥ 42 filters.")
